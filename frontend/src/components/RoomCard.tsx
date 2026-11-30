@@ -41,6 +41,7 @@ import { type Dialogs } from "./dialogs";
 import { T, font, nicheStyle, radius } from "../theme";
 import { EFFECT_ACCENT, activeEffect, roomLightWrite } from "./lightControl";
 import { useMatchTheme } from "./appearance";
+import { resolveSavedIds } from "../deviceIds";
 import { ATTR_DELAY, useCoalescedWrite, useToggleWrite } from "./useWrite";
 import { useViewport } from "../useViewport";
 
@@ -445,11 +446,11 @@ export function RoomControlButton({
   const [open, setOpen] = useState(false);
   const { queue: queueWrite, cancel: cancelWrite } = useCoalescedWrite(ATTR_DELAY);
 
-  const has = (domain: ControlTarget["domain"], id: string) =>
-    control.targets.some((t) => t.domain === domain && t.id === id);
-  const tLights = lights.filter((l) => has("light", l.id));
-  const tPower = power.filter((d) => has("power", d.id));
-  const tAudio = audio.filter((d) => has("media", d.id));
+  const idsOf = (domain: ControlTarget["domain"]) =>
+    control.targets.filter((t) => t.domain === domain).map((t) => t.id);
+  const tLights = resolveSavedIds(lights, idsOf("light"));
+  const tPower = resolveSavedIds(power, idsOf("power"));
+  const tAudio = resolveSavedIds(audio, idsOf("media"));
 
   // Fans to every target. Optimistic paint and burst coalescing come from the
   // shared toggle plane; the revert stays per-device, since one unreachable lamp

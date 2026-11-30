@@ -51,7 +51,7 @@ import { alpha, color, font, glassCard, glow, labelType, radius } from "../theme
 import { Glyph } from "../components/glyphs";
 import { Button, Switch as SharedSwitch } from "../components/controls";
 import { useEvents } from "../useEvents";
-import { ATTR_DELAY, useCoalescedWrite, useToggleWrite } from "../components/useWrite";
+import { ATTR_DELAY, useCoalescedWrite, useKeyedToggleWrite } from "../components/useWrite";
 
 type Tool = "view" | "floor" | "wall" | "erase" | "place" | "room" | "paint";
 
@@ -375,17 +375,17 @@ export function FloorPlanPage({ lights }: { lights: Light[] }) {
       }
       return next;
     });
-  const writeRoom = useToggleWrite<{ room: Room; on: boolean }>({
-    write: async ({ room, on }) => (await setRoomState(room.id, { on })).error,
-    onOptimistic: ({ room, on }) => {
+  const writeRoom = useKeyedToggleWrite<{ room: Room; on: boolean }>({
+    write: async (_id, { room, on }) => (await setRoomState(room.id, { on })).error,
+    onOptimistic: (_id, { room, on }) => {
       cancelEdit();
       paintRoom(room, on);
     },
-    onRevert: ({ room, on }) => paintRoom(room, !on),
-    same: (a, b) => a.room.id === b.room.id && a.on === b.on,
+    onRevert: (_id, { room, on }) => paintRoom(room, !on),
+    same: (a, b) => a.on === b.on,
   });
   function setRoom(room: Room, on: boolean) {
-    writeRoom({ room, on });
+    writeRoom(room.id, { room, on });
   }
 
   async function applyScene(_room: Room, sceneId: string) {

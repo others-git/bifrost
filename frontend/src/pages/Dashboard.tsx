@@ -30,7 +30,7 @@ import { PageHeader } from "../components/PageHeader";
 import { useDialogs, type Dialogs } from "../components/dialogs";
 import { useMediaQuery, useViewport } from "../useViewport";
 import { useEvents } from "../useEvents";
-import { useToggleWrite } from "../components/useWrite";
+import { useKeyedToggleWrite } from "../components/useWrite";
 
 interface Props {
   lights: Light[];
@@ -120,13 +120,12 @@ export function DashboardPage({ lights, onRefresh, onNavigate }: Props) {
     setPowerDevices((prev) =>
       prev.map((d) => (d.id === id ? { ...d, state: { ...d.state, on } } : d)),
     );
-  const writePower = useToggleWrite<{ id: string; on: boolean }>({
-    write: ({ id, on }) => setPowerState(id, on),
-    onOptimistic: ({ id, on }) => paintPower(id, on),
-    onRevert: ({ id, on }) => paintPower(id, !on),
-    same: (a, b) => a.id === b.id && a.on === b.on,
+  const writePower = useKeyedToggleWrite<boolean>({
+    write: (id, on) => setPowerState(id, on),
+    onOptimistic: (id, on) => paintPower(id, on),
+    onRevert: (id, on) => paintPower(id, !on),
   });
-  const onPowerToggle = (id: string, next: boolean) => writePower({ id, on: next });
+  const onPowerToggle = (id: string, next: boolean) => writePower(id, next);
   function onLightSetEnabled(id: string, enabled: boolean) {
     setLocalLights((prev) => prev.map((l) => (l.id === id ? { ...l, enabled } : l)));
     setLightEnabled(id, enabled);

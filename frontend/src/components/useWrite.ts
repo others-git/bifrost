@@ -80,6 +80,15 @@ export function useCoalescedWrite(delayMs: number): {
   };
 }
 
+type ToggleOpts<T> = {
+  write: (value: T) => unknown | Promise<unknown>;
+  onOptimistic?: (value: T) => void;
+  onRevert?: (value: T) => void;
+  windowMs?: number;
+  /** Value equality, for a target that isn't a primitive. */
+  same?: (a: T, b: T) => boolean;
+};
+
 /**
  * A leading + trailing coalesced write for a discrete control.
  *
@@ -89,53 +98,85 @@ export function useCoalescedWrite(delayMs: number): {
  * reports failure, and lives here rather than at each call site so no surface
  * can forget it (a Boards tile used to keep claiming a device was on after the
  * write to it failed, while the identically-named Dashboard handler reverted).
+ *
+ * One instance is one window, for one target. A surface that drives *many*
+ * targets from one hook (a page of power devices, a group fan-out) needs
+ * `useKeyedToggleWrite` instead: sharing this single window across targets
+ * sends the first, sends the last at the window's end, and silently drops every
+ * one in between.
  */
-export function useToggleWrite<T>({
-  write,
-  onOptimistic,
-  onRevert,
-  windowMs = TOGGLE_WINDOW,
-  same = Object.is,
-}: {
-  write: (value: T) => unknown | Promise<unknown>;
-  onOptimistic?: (value: T) => void;
-  onRevert?: (value: T) => void;
+export function useToggleWrite<T>(opts: ToggleOpts<T>): (value: T) => void {
+  const keyed = useKeyedToggleWrite<T>({
+    ...opts,
+    write: (_key, value) => opts.write(value),
+    onOptimistic: opts.onOptimistic && ((_key, value) => opts.onOptimistic!(value)),
+    onRevert: opts.onRevert && ((_key, value) => opts.onRevert!(value)),
+  });
+  return (value: T) => keyed("", value);
+}
+
+/**
+ * The keyed twin of `useToggleWrite`: one independent leading + trailing window
+ * **per key** (a device id, a room id). Pressing device A and then device B
+ * inside one tick sends both immediately; each window then absorbs and
+ * converges only its own key's presses, and a failed write reverts only that
+ * key's paint. Same semantics per key as the single-target hook, which is built
+ * on this one. `write`/`onOptimistic`/`onRevert` receive the key first.
+ */
+export function useKeyedToggleWrite<T>(opts: {
+  write: (key: string, value: T) => unknown | Promise<unknown>;
+  onOptimistic?: (key: string, value: T) => void;
+  onRevert?: (key: string, value: T) => void;
   windowMs?: number;
-  /** Value equality, for a target that isn't a primitive. */
   same?: (a: T, b: T) => boolean;
-}): (value: T) => void {
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const sent = useRef<{ value: T } | undefined>(undefined);
-  const pending = useRef<{ value: T } | undefined>(undefined);
+}): (key: string, value: T) => void {
+  type Slot = {
+    timer?: ReturnType<typeof setTimeout>;
+    sent?: { value: T };
+    pending?: { value: T };
+  };
+  const slots = useRef(new Map<string, Slot>());
+  // Window closures outlive the render that opened them; read the newest options.
+  const latest = useRef(opts);
+  latest.current = opts;
 
-  async function send(value: T) {
-    sent.current = { value };
-    const failed = await write(value);
-    if (failed) onRevert?.(value);
+  async function send(key: string, slot: Slot, value: T) {
+    slot.sent = { value };
+    const failed = await latest.current.write(key, value);
+    if (failed) latest.current.onRevert?.(key, value);
   }
 
-  function closeWindow() {
-    timer.current = undefined;
-    const next = pending.current;
-    pending.current = undefined;
+  function openWindow(key: string, slot: Slot) {
+    slot.timer = setTimeout(() => closeWindow(key, slot), latest.current.windowMs ?? TOGGLE_WINDOW);
+  }
+
+  function closeWindow(key: string, slot: Slot) {
+    slot.timer = undefined;
+    const next = slot.pending;
+    slot.pending = undefined;
+    const same = latest.current.same ?? Object.is;
     // Nothing new, or the device is already where the user left it.
-    if (!next || (sent.current && same(next.value, sent.current.value))) return;
-    void send(next.value);
-    openWindow();
-  }
-
-  function openWindow() {
-    timer.current = setTimeout(closeWindow, windowMs);
-  }
-
-  return (value: T) => {
-    onOptimistic?.(value);
-    if (timer.current !== undefined) {
-      pending.current = { value };
+    if (!next || (slot.sent && same(next.value, slot.sent.value))) {
+      slots.current.delete(key);
       return;
     }
-    void send(value);
-    openWindow();
+    void send(key, slot, next.value);
+    openWindow(key, slot);
+  }
+
+  return (key: string, value: T) => {
+    latest.current.onOptimistic?.(key, value);
+    let slot = slots.current.get(key);
+    if (!slot) {
+      slot = {};
+      slots.current.set(key, slot);
+    }
+    if (slot.timer !== undefined) {
+      slot.pending = { value };
+      return;
+    }
+    void send(key, slot, value);
+    openWindow(key, slot);
   };
 }
 

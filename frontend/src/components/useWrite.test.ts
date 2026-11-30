@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
-import { useCoalescedWrite, useNudge, useToggleWrite } from "./useWrite";
+import { useCoalescedWrite, useKeyedToggleWrite, useNudge, useToggleWrite } from "./useWrite";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -253,5 +253,69 @@ describe("useNudge", () => {
     act(() => result.current(1));
 
     expect(commit.mock.calls.map((c) => c[0])).toEqual([43, 44]);
+  });
+});
+
+describe("useKeyedToggleWrite", () => {
+  it("sends every key immediately instead of dropping the middle ones", async () => {
+    const write = vi.fn();
+    const { result } = renderHook(() => useKeyedToggleWrite<boolean>({ write }));
+
+    act(() => {
+      for (const id of ["a", "b", "c", "d"]) result.current(id, true);
+    });
+    await settle();
+
+    expect(write.mock.calls).toEqual([["a", true], ["b", true], ["c", true], ["d", true]]);
+    // Nothing further lands at the window's end: each key already matches.
+    act(() => void vi.advanceTimersByTime(400));
+    expect(write).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps an independent window per key", async () => {
+    const write = vi.fn();
+    const { result } = renderHook(() => useKeyedToggleWrite<boolean>({ write }));
+
+    act(() => {
+      result.current("a", true);
+      result.current("b", true);
+      result.current("a", false); // absorbed in a's window
+      result.current("a", true); //  ...last intent equals what was sent
+    });
+    await settle();
+    expect(write).toHaveBeenCalledTimes(2);
+
+    act(() => result.current("b", false)); // b's window is still open: absorbed
+    act(() => void vi.advanceTimersByTime(400));
+    await settle();
+    expect(write).toHaveBeenLastCalledWith("b", false);
+    expect(write).toHaveBeenCalledTimes(3);
+  });
+
+  it("reverts only the key whose write failed", async () => {
+    const onRevert = vi.fn();
+    const write = vi.fn((key: string) => (key === "b" ? "boom" : null));
+    const { result } = renderHook(() => useKeyedToggleWrite<boolean>({ write, onRevert }));
+
+    act(() => {
+      result.current("a", true);
+      result.current("b", true);
+    });
+    await settle();
+
+    expect(onRevert).toHaveBeenCalledOnce();
+    expect(onRevert).toHaveBeenCalledWith("b", true);
+  });
+
+  it("paints every key optimistically, even while absorbed", () => {
+    const onOptimistic = vi.fn();
+    const { result } = renderHook(() =>
+      useKeyedToggleWrite<boolean>({ write: vi.fn(), onOptimistic }),
+    );
+    act(() => {
+      result.current("a", true);
+      result.current("a", false);
+    });
+    expect(onOptimistic.mock.calls).toEqual([["a", true], ["a", false]]);
   });
 });

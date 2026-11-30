@@ -21,6 +21,7 @@ import { SelectRow } from "./SelectRow";
 import { Select } from "./Select";
 import { CONTROL_GLYPH_OPTIONS, Glyph, GlyphGrid } from "./glyphs";
 import { ACCENT } from "../styles";
+import { resolveSavedIds } from "../deviceIds";
 
 const KINDS: { value: ControlKind; label: string; hint: string }[] = [
   { value: "power", label: "Power", hint: "Toggle the selected devices on/off" },
@@ -231,9 +232,22 @@ function ControlEditor({
   const [glyph, setGlyph] = useState<string>(initial?.glyph ?? KIND_GLYPH.power);
   const [label, setLabel] = useState<string>(initial?.label ?? "");
   const [sceneId, setSceneId] = useState<string | undefined>(initial?.scene_id ?? undefined);
-  const [targets, setTargets] = useState<Set<string>>(
-    () => new Set((initial?.targets ?? []).map(key)),
-  );
+  // Saved targets load through the shared resolver (a copy since shadowed by de-dup
+  // becomes its native device; disabled/removed ones drop) and only as far as the
+  // room's offerable members, so no selected target is invisible and un-deselectable.
+  const [targets, setTargets] = useState<Set<string>>(() => {
+    const offered = new Set(
+      targetsForKind(initial?.kind ?? kind, room, lights, mediaDevices, powerDevices).map(key),
+    );
+    const saved = initial?.targets ?? [];
+    const idsOf = (d: ControlTarget["domain"]) => saved.filter((t) => t.domain === d).map((t) => t.id);
+    const resolved: ControlTarget[] = [
+      ...resolveSavedIds(lights, idsOf("light")).map((x) => ({ domain: "light" as const, id: x.id })),
+      ...resolveSavedIds(mediaDevices, idsOf("media")).map((x) => ({ domain: "media" as const, id: x.id })),
+      ...resolveSavedIds(powerDevices, idsOf("power")).map((x) => ({ domain: "power" as const, id: x.id })),
+    ];
+    return new Set(resolved.map(key).filter((k) => offered.has(k)));
+  });
   // Track whether the user picked a glyph by hand; if not, follow the kind.
   const [glyphPinned, setGlyphPinned] = useState<boolean>(!!initial);
 

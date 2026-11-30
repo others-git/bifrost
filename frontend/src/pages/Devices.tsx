@@ -70,7 +70,7 @@ import { AnchoredPanel } from "../components/AnchoredPanel";
 import { useViewport } from "../useViewport";
 import { useSwipeTabs } from "../components/useSwipeTabs";
 import { T, ACCENT, alpha } from "../theme";
-import { useToggleWrite } from "../components/useWrite";
+import { useKeyedToggleWrite } from "../components/useWrite";
 import { formatHubDateTime } from "../hubClock";
 
 type Domain = "light" | "media" | "power" | "sensor";
@@ -1465,15 +1465,14 @@ export function DevicesPage({ onAddDetected }: { onAddDetected?: (p: AddPrefill)
 
   const paint = (id: string, on: boolean) =>
     setItems((prev) => prev.map((d) => (d.id === id ? { ...d, on } : d)));
-  const writePower = useToggleWrite<{ id: string; on: boolean }>({
-    write: ({ id, on }) => setPowerState(id, on),
-    onOptimistic: ({ id, on }) => paint(id, on),
-    onRevert: ({ id, on }) => paint(id, !on),
-    same: (a, b) => a.id === b.id && a.on === b.on,
+  const writePower = useKeyedToggleWrite<boolean>({
+    write: (id, on) => setPowerState(id, on),
+    onOptimistic: (id, on) => paint(id, on),
+    onRevert: (id, on) => paint(id, !on),
   });
   function toggle(item: Item, next: boolean) {
     if (item.domain !== "power") return;
-    writePower({ id: item.id, on: next });
+    writePower(item.id, next);
   }
 
   async function setEnabled(item: Item, enabled: boolean) {

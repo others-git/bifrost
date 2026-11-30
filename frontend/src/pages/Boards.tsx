@@ -73,6 +73,7 @@ import { RestoreHomeButton } from "./Dashboard";
 import { GlyphButton, RoomCard, RoomControlButton, litHexes, roomMembers } from "../components/RoomCard";
 import { EFFECT_ACCENT, activeEffect } from "../components/lightControl";
 import { OptionCheckList, deviceSelectOptions, type RoomedDevice } from "../components/deviceOptions";
+import { resolveSavedId, resolveSavedIds, normalizeSavedIds } from "../deviceIds";
 import { pickableLights, pickableMedia, pickablePower, pickableRemotes, remoteDisplayName } from "../deviceSelectors";
 import { CornerFiligree } from "../components/ornament";
 import { BACKGROUND_PRESETS, BoardBackground, type BoardBackgroundCfg } from "../components/BoardBackground";
@@ -85,7 +86,7 @@ import { PageHeader } from "../components/PageHeader";
 import { useViewport } from "../useViewport";
 import { S } from "../styles";
 import { alpha, color, font, glow, labelType, radius, T } from "../theme";
-import { ATTR_DELAY, VOLUME_DELAY, useCoalescedWrite, useToggleWrite } from "../components/useWrite";
+import { ATTR_DELAY, VOLUME_DELAY, useCoalescedWrite, useKeyedToggleWrite, useToggleWrite } from "../components/useWrite";
 import { formatHubDate, formatHubTime, hubNow, useHubNow } from "../hubClock";
 
 /** The full-cell "lit niche" plate every Boards widget wears — the same recessed,
@@ -668,13 +669,12 @@ export function BoardsPage() {
   // Reverts on failure now — this used to keep claiming a device was on after
   // the write to it failed, while the identically-named Dashboard handler
   // reverted. Same capability, two behaviours; one plane now.
-  const writePower = useToggleWrite<{ id: string; on: boolean }>({
-    write: ({ id, on }) => setPowerState(id, on),
-    onOptimistic: ({ id, on }) => paintPower(id, on),
-    onRevert: ({ id, on }) => paintPower(id, !on),
-    same: (a, b) => a.id === b.id && a.on === b.on,
+  const writePower = useKeyedToggleWrite<boolean>({
+    write: (id, on) => setPowerState(id, on),
+    onOptimistic: (id, on) => paintPower(id, on),
+    onRevert: (id, on) => paintPower(id, !on),
   });
-  const onPowerToggle = (id: string, next: boolean) => writePower({ id, on: next });
+  const onPowerToggle = (id: string, next: boolean) => writePower(id, next);
 
   const renderWidget = (w: Widget) =>
     w.type === "exit" ? (
@@ -902,18 +902,18 @@ export function BoardsPage() {
           const cfg = (flyout.widget.config ?? {}) as { domain?: string; id?: string };
           const onClose = () => setFlyout(null);
           if (cfg.domain === "light") {
-            const l = lights.find((d) => d.id === cfg.id);
+            const l = resolveSavedId(lights, cfg.id);
             return l ? (
               <DeviceControl domain="light" light={l} anchor={flyout.anchor} onLocalPatch={onLightUpdate} onClose={onClose} />
             ) : null;
           }
           if (cfg.domain === "power") {
-            const d = power.find((x) => x.id === cfg.id);
+            const d = resolveSavedId(power, cfg.id);
             return d ? (
               <DeviceControl domain="power" device={d} anchor={flyout.anchor} onToggle={(n) => onPowerToggle(d.id, n)} onClose={onClose} />
             ) : null;
           }
-          const m = media.find((x) => x.id === cfg.id);
+          const m = resolveSavedId(media, cfg.id);
           return m ? (
             <DeviceControl domain="media" device={m} anchor={flyout.anchor} onLocalPatch={onMediaPatch} onClose={onClose} />
           ) : null;
@@ -1757,10 +1757,10 @@ function DeviceTile({
   const domain = (cfg.domain as string) ?? "media";
   const dev =
     domain === "light"
-      ? lights.find((d) => d.id === cfg.id)
+      ? resolveSavedId(lights, cfg.id as string)
       : domain === "power"
-        ? power.find((d) => d.id === cfg.id)
-        : media.find((d) => d.id === cfg.id);
+        ? resolveSavedId(power, cfg.id as string)
+        : resolveSavedId(media, cfg.id as string);
   const themed = useMatchTheme();
   const { queue: queueSlide, cancel: cancelSlide } = useCoalescedWrite(ATTR_DELAY);
   const light = dev && domain === "light" ? (dev as Light) : undefined;
@@ -2035,9 +2035,9 @@ function GroupWidget({
   // the one action shared across all domains — power on/off. The typed domains keep
   // their richer controls (brightness/volume), so they stay single-type.
   const all = domain === "all";
-  const tLights = domain === "light" || all ? lights.filter((l) => ids.includes(l.id)) : [];
-  const tMedia = domain === "media" || all ? media.filter((m) => ids.includes(m.id)) : [];
-  const tPower = domain === "power" || all ? power.filter((p) => ids.includes(p.id)) : [];
+  const tLights = domain === "light" || all ? resolveSavedIds(lights, ids) : [];
+  const tMedia = domain === "media" || all ? resolveSavedIds(media, ids) : [];
+  const tPower = domain === "power" || all ? resolveSavedIds(power, ids) : [];
   const total = tLights.length + tMedia.length + tPower.length;
   const onCount =
     tLights.filter((l) => l.last_state?.on).length +
@@ -3514,7 +3514,26 @@ function WidgetEditorModal({
 
   // device / now_playing
   const [domain, setDomain] = useState<string>((cfg.domain as string) ?? "light");
-  const [deviceId, setDeviceId] = useState<string>((cfg.id as string) ?? "");
+  // Saved ids load through the shared resolver, so a copy since shadowed by de-dup
+  // shows as its native device and a disabled/removed one doesn't linger invisibly.
+  const savedDomains = (d: unknown) => ({
+    light: d === "light" || d === "all",
+    media: d === "media" || d === "all",
+    power: d === "power" || d === "all",
+  });
+  const loadSaved = (d: unknown, ids: string[]) => {
+    const w = savedDomains(d ?? "light");
+    const full = [...(w.light ? lights : []), ...(w.media ? media : []), ...(w.power ? power : [])];
+    const offer = [
+      ...(w.light ? pickableLights(lights) : []),
+      ...(w.media ? pickableMedia(media) : []),
+      ...(w.power ? pickablePower(power) : []),
+    ];
+    return normalizeSavedIds(full, offer, ids);
+  };
+  const [deviceId, setDeviceId] = useState<string>(
+    () => loadSaved(cfg.domain, cfg.id ? [cfg.id as string] : [])[0] ?? "",
+  );
 
   // scene
   const [restoreHome, setRestoreHome] = useState<boolean>(!!cfg.restore_home);
@@ -3530,7 +3549,7 @@ function WidgetEditorModal({
 
   // group
   const [groupDomain, setGroupDomain] = useState<string>((cfg.domain as string) ?? "light");
-  const [groupIds, setGroupIds] = useState<string[]>((cfg.ids as string[]) ?? []);
+  const [groupIds, setGroupIds] = useState<string[]>(() => loadSaved(cfg.domain, (cfg.ids as string[]) ?? []));
   // Optional glyph override for the Button widget ("" = auto from the device/domain).
   const [buttonGlyph, setButtonGlyph] = useState<string>((cfg.glyph as string) ?? "");
   // Filter text for the group/button device checkbox list.
